@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mapa de subida</title>
+<meta name="description" content="Mide subida y bajada de internet cada pocos segundos mientras te mueves y pinta cada medición en un mapa con su posición GPS.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#eef1f4);--mut:light-dark(#5b6570,#9aa5b1);--line:light-dark(#dde2e7,#26303a);--card:light-dark(#f3f5f7,#182029);--acc:#ffd84a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Manrope,system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{padding:10px 14px 8px;display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:center}
+.big{font-weight:800;font-size:40px;line-height:1}
+.lab{font-size:13px;color:var(--mut)}
+.u{font-size:15px;font-weight:700;color:var(--mut)}
+#go{grid-row:span 2;width:104px;height:104px;border-radius:50%;border:0;font:800 20px Manrope,system-ui;background:#1f9d55;color:#fff}
+#go.on{background:#d64545}
+#st{grid-column:1/3;font-size:14px;color:var(--mut)}
+#map{flex:1;min-height:260px;background:var(--card)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;border-top:1px solid var(--line);align-items:center}
+button,select{font:700 16px Manrope,system-ui;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#best{background:var(--acc);color:#101418;border:0;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#best b{font-size:22px}
+#best a{color:#101418;font-weight:800;min-height:44px;display:inline-flex;align-items:center;padding:0 12px;border-radius:10px;background:#fff8d6;text-decoration:none}
+details{padding:0 14px 12px}
+summary{min-height:44px;display:flex;align-items:center;font-weight:700;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
+.leg{display:flex;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+.leg i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+#msg{font-size:14px;color:var(--mut);padding:0 14px 10px}
+textarea{width:100%;height:120px;font:13px ui-monospace,monospace;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px}
+</style>
+</head>
+<body>
+<header>
+  <div><div class="lab">Subida</div><span class="big" id="up">–</span> <span class="u">Mbps</span></div>
+  <div><div class="lab">Bajada</div><span class="big" id="dn">–</span> <span class="u">Mbps</span></div>
+  <button id="go" type="button">Iniciar</button>
+  <div id="st">Detenido. Aprieta Iniciar y permite la ubicación.</div>
+</header>
+<div id="best" hidden></div>
+<div id="map"></div>
+<div class="bar">
+  <select id="view" aria-label="Color del mapa por"><option value="up">Color por subida</option><option value="dn">Color por bajada</option></select>
+  <div class="leg" id="leg"></div>
+</div>
+<div id="msg"></div>
+<details>
+  <summary>Ajustes y datos</summary>
+  <div class="grid">
+    <label>Cada cuánto medir<select id="iv"><option value="5">5 segundos</option><option value="10">10 segundos</option><option value="15" selected>15 segundos</option><option value="30">30 segundos</option><option value="60">1 minuto</option></select></label>
+    <label>Tamaño de subida<select id="us"><option value="1">1 MB</option><option value="2">2 MB</option><option value="5" selected>5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option></select></label>
+    <label>Tamaño de bajada<select id="ds"><option value="0">No medir bajada</option><option value="1">1 MB</option><option value="2">2 MB</option><option value="5" selected>5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option></select></label>
+  </div>
+  <p class="lab" id="est"></p>
+  <p class="lab" id="tot"></p>
+  <div class="bar" style="border:0;padding:0">
+    <button id="csv" type="button">Exportar CSV</button>
+    <button id="cp" type="button">Copiar CSV</button>
+    <button id="fit" type="button">Ver todo</button>
+    <button id="del" type="button">Borrar todo</button>
+  </div>
+  <textarea id="ta" hidden readonly aria-label="CSV"></textarea>
+</details>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const KEY='mapaVel.v1',SET='mapaVel.set.v1',SRV='https://speed.cloudflare.com';
+const cols=[[0,'#c62828'],[10,'#ef6c00'],[50,'#f9a825'],[150,'#7cb342'],[300,'#1b8a3c']];
+const col=v=>{let c=cols[0][1];for(const[t,k]of cols)if(v>=t)c=k;return c};
+let data=[],run=false,timer=null,pos=null,watch=null,lock=null,bytes=0;
+try{data=JSON.parse(localStorage.getItem(KEY)||'[]');bytes=data.reduce((s,d)=>s+(d.b||0),0)}catch(e){data=[]}
+try{const s=JSON.parse(localStorage.getItem(SET)||'{}');for(const k of['iv','us','ds','view'])if(s[k])$(k).value=s[k]}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}};
+const saveSet=()=>{try{localStorage.setItem(SET,JSON.stringify({iv:$('iv').value,us:$('us').value,ds:$('ds').value,view:$('view').value}))}catch(e){}};
+const f1=v=>v==null?'–':v>=100?Math.round(v):v.toFixed(1);
+const mb=b=>(b/1e6).toFixed(0);
+$('leg').innerHTML=cols.map((c,i)=>`<span><i style="background:${c[1]}"></i>${i<cols.length-1?c[0]+'–'+cols[i+1][0]:'más de '+c[0]}</span>`).join('');
+
+let map=null,layer=null;
+if(window.L){
+  map=L.map('map',{zoomControl:true}).setView([-37.47,-72.35],13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+  layer=L.layerGroup().addTo(map);
+}else{$('map').textContent='No se pudo cargar el mapa. Las mediciones se guardan igual.'}
+
+function dot(d){
+  if(!layer||d.lat==null)return;
+  const v=$('view').value==='dn'?d.dn:d.up;
+  const t=new Date(d.t);
+  L.circleMarker([d.lat,d.lng],{radius:9,weight:1,color:'#00000055',fillColor:v==null?'#888':col(v),fillOpacity:.9})
+   .bindPopup(`<b>Subida:</b> ${f1(d.up)} Mbps<br><b>Bajada:</b> ${f1(d.dn)} Mbps<br><b>Latencia:</b> ${d.ping==null?'–':Math.round(d.ping)+' ms'}<br>${t.toLocaleDateString('es-CL')} ${t.toLocaleTimeString('es-CL')}<br>Precisión GPS: ${Math.round(d.acc||0)} m`)
+   .addTo(layer);
+}
+function draw(){if(layer){layer.clearLayers();data.forEach(dot)}best();totals()}
+function best(){
+  const b=data.filter(d=>d.lat!=null&&d.up!=null).sort((a,c)=>c.up-a.up)[0];
+  const el=$('best');
+  if(!b){el.hidden=true;return}
+  el.hidden=false;
+  const ll=b.lat.toFixed(6)+','+b.lng.toFixed(6);
+  el.innerHTML=`<span>Mejor subida: <b>${f1(b.up)} Mbps</b></span><a href="https://maps.apple.com/?ll=${ll}&q=Mejor%20subida" target="_blank" rel="noopener">Apple Maps</a><a href="https://www.google.com/maps/search/?api=1&query=${ll}" target="_blank" rel="noopener">Google Maps</a><a href="#" id="see">Ver en mapa</a>`;
+  $('see').onclick=e=>{e.preventDefault();if(map){map.setView([b.lat,b.lng],17)}};
+}
+function totals(){
+  const per=(+$('us').value+ +$('ds').value)*1e6, iv=+$('iv').value;
+  $('est').textContent=`Cada medición usa unos ${mb(per)} MB. Con este intervalo son unos ${((per*3600/iv)/1e9).toFixed(1)} GB por hora como máximo.`;
+  $('tot').textContent=`Datos usados en total: ${(bytes/1e6).toFixed(0)} MB en ${data.length} mediciones.`;
+}
+
+async function timed(url,opt,ms){
+  const ac=new AbortController();const to=setTimeout(()=>ac.abort(),ms);
+  try{return await fetch(url,{...opt,signal:ac.signal,cache:'no-store'})}finally{clearTimeout(to)}
+}
+async function ping(){
+  const t0=performance.now();const r=await timed(SRV+'/__down?bytes=0&r='+Math.random(),{},8000);await r.arrayBuffer();
+  return performance.now()-t0;
+}
+async function down(n){
+  const r=await timed(SRV+'/__down?bytes='+n+'&r='+Math.random(),{},30000);
+  const t0=performance.now();const b=await r.arrayBuffer();const s=(performance.now()-t0)/1000;
+  return {mbps:b.byteLength*8/Math.max(s,.001)/1e6,b:b.byteLength};
+}
+let upBody=null;
+async function upload(n,p){
+  if(!upBody||upBody.size!==n){const a=new Uint8Array(n);for(let i=0;i<n;i+=4096)a[i]=(Math.random()*255)|0;upBody=new Blob([a],{type:'text/plain'})}
+  const t0=performance.now();const r=await timed(SRV+'/__up?r='+Math.random(),{method:'POST',body:upBody},40000);await r.text();
+  const tot=performance.now()-t0;const s=Math.max(tot-(p||0),tot*.3)/1000;
+  return {mbps:n*8/s/1e6,b:n};
+}
+
+async function measure(){
+  if(!run)return;
+  $('st').textContent='Midiendo…';
+  const d={t:Date.now(),up:null,dn:null,ping:null,b:0,lat:null,lng:null,acc:null};
+  try{
+    d.ping=await ping();
+    const dn=+$('ds').value*1e6;
+    if(dn){const r=await down(dn);d.dn=r.mbps;d.b+=r.b}
+    const r2=await upload(+$('us').value*1e6,d.ping);d.up=r2.mbps;d.b+=r2.b;
+    $('msg').textContent='';
+  }catch(e){
+    $('msg').textContent=e.name==='AbortError'?'La medición tardó demasiado (señal muy débil). Se marca como 0.':'No se pudo conectar al servidor de prueba: '+e.message;
+    if(d.up==null)d.up=0;
+  }
+  if(pos&&Date.now()-pos.timestamp<30000){d.lat=pos.coords.latitude;d.lng=pos.coords.longitude;d.acc=pos.coords.accuracy}
+  data.push(d);bytes+=d.b;save();dot(d);best();totals();
+  $('up').textContent=f1(d.up);$('dn').textContent=f1(d.dn);
+  $('up').style.color=col(d.up||0);
+  $('st').textContent=(d.lat==null?'Sin GPS todavía. ':'')+'Latencia '+(d.ping==null?'–':Math.round(d.ping)+' ms')+'. Próxima en '+$('iv').value+' s.';
+  if(map&&d.lat!=null)map.panTo([d.lat,d.lng]);
+  if(run)timer=setTimeout(measure,+$('iv').value*1000);
+}
+async function wake(){try{if('wakeLock'in navigator&&run)lock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});
+function start(){
+  if(!navigator.geolocation){$('msg').textContent='Este navegador no da la ubicación.'}
+  else watch=navigator.geolocation.watchPosition(p=>{pos=p},e=>{$('msg').textContent='Sin permiso de ubicación: '+e.message+'. Revisa Ajustes > Privacidad > Localización > Safari.'},{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+  run=true;$('go').textContent='Detener';$('go').classList.add('on');wake();measure();
+}
+function stop(){
+  run=false;clearTimeout(timer);if(watch!=null)navigator.geolocation.clearWatch(watch);watch=null;
+  try{lock&&lock.release()}catch(e){}lock=null;
+  $('go').textContent='Iniciar';$('go').classList.remove('on');$('st').textContent='Detenido.';
+}
+$('go').onclick=()=>run?stop():start();
+$('view').onchange=()=>{saveSet();draw()};
+for(const k of['iv','us','ds'])$(k).onchange=()=>{saveSet();totals()};
+const csv=()=>'fecha,hora,lat,lng,precision_m,subida_mbps,bajada_mbps,latencia_ms,bytes\n'+data.map(d=>{const t=new Date(d.t);return[t.toLocaleDateString('es-CL'),t.toLocaleTimeString('es-CL'),d.lat??'',d.lng??'',d.acc==null?'':Math.round(d.acc),d.up==null?'':d.up.toFixed(2),d.dn==null?'':d.dn.toFixed(2),d.ping==null?'':Math.round(d.ping),d.b].join(',')}).join('\n');
+$('csv').onclick=()=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv()],{type:'text/csv'}));a.download='mediciones-velocidad.csv';document.body.append(a);a.click();a.remove()}catch(e){$('ta').hidden=false;$('ta').value=csv()}};
+$('cp').onclick=()=>{const t=csv();navigator.clipboard?.writeText(t).then(()=>{$('msg').textContent='CSV copiado.'}).catch(()=>{$('ta').hidden=false;$('ta').value=t})};
+$('fit').onclick=()=>{const p=data.filter(d=>d.lat!=null).map(d=>[d.lat,d.lng]);if(map&&p.length)map.fitBounds(p,{padding:[30,30]})};
+let armed=0;
+$('del').onclick=()=>{if(Date.now()-armed>4000){armed=Date.now();$('del').textContent='Toca otra vez para borrar';setTimeout(()=>{$('del').textContent='Borrar todo'},4000);return}
+  data=[];bytes=0;save();draw();$('del').textContent='Borrar todo';$('up').textContent='–';$('dn').textContent='–';armed=0};
+draw();
+if(map&&data.some(d=>d.lat!=null))$('fit').click();
+}
+</script>
+</body>
+</html>
